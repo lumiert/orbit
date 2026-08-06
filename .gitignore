@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+.venv/
+
+# Local runtime data
+data/*.db
+
+# Optional media mounts for local development
+media/

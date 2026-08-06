@@ -1,0 +1,19 @@
+{
+  "audio": {
+    "bitrate": 320,
+    "sample_rate_hz": 44100,
+    "channels": 2,
+    "format": "mp3"
+  },
+  "paths": {
+    "musicas": "/mnt/radio/musicas",
+    "comerciais": "/mnt/radio/comerciais",
+    "vinhetas": "./media/vinhetas",
+    "programas": "/mnt/radio/programas",
+    "gravacoes": "/mnt/radio/gravacoes"
+  },
+  "database": {
+    "path": "./data/orbit.db"
+  },
+  "bitrate": 320
+}
