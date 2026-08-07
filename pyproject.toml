@@ -1,9 +1,0 @@
-[project]
-name = "orbit"
-version = "0.1.0"
-description = "Open Radio Broadcasting Infrastructure Technology"
-requires-python = ">=3.10"
-dependencies = []
-
-[project.scripts]
-orbit = "server.main:main"

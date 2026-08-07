@@ -13,7 +13,7 @@ from server.core.config import (
 	set_config_value,
 )
 from server.database.connection import resolve_db_path
-from server.database.schema import init_db
+from database.schema import init_db
 
 
 DEFAULT_SYSTEM_SETTINGS = {
