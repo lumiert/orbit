@@ -2,87 +2,27 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
     QVBoxLayout,
-    QHBoxLayout,
     QLabel,
-    QPushButton,
     QScrollArea,
-    QFrame,
+    QSplitter,
 )
 
 from PySide6.QtCore import Qt
 
 from app.database.repository import DatabaseRepository
-
-
-
-class ScheduleBlock(QFrame):
-
-    def __init__(self, item_type, name, duration):
-        super().__init__()
-
-        self.setFixedSize(180, 90)
-
-        self.setFrameShape(QFrame.Box)
-
-
-        layout = QVBoxLayout()
-
-
-        type_label = QLabel(
-            item_type.upper()
-        )
-
-        type_label.setAlignment(
-            Qt.AlignCenter
-        )
-
-
-        title = QLabel(
-            name
-        )
-
-        title.setAlignment(
-            Qt.AlignCenter
-        )
-
-
-        time = QLabel(
-            duration
-        )
-
-        time.setAlignment(
-            Qt.AlignCenter
-        )
-
-
-        layout.addWidget(type_label)
-        layout.addWidget(title)
-        layout.addWidget(time)
-
-
-        self.setLayout(
-            layout
-        )
-
+from app.ui.schedule.schedule_grid import ScheduleGrid
+from app.ui.schedule.schedule_pool import SchedulePool
 
 
 class ScheduleWindow(QMainWindow):
 
     def __init__(self, config):
-
         super().__init__()
 
-        self.repository = DatabaseRepository(
-            config
-        )
-
+        self.repository = DatabaseRepository(config)
 
         self.setWindowTitle("Gerenciador de roteiros")
-
-        self.resize(
-            1000,
-            600
-        )
+        self.resize(1400, 900)
 
         self.init_ui()
 
@@ -96,7 +36,12 @@ class ScheduleWindow(QMainWindow):
 
         title = QLabel("Programação semanal")
 
+        title.setAlignment(
+            Qt.AlignCenter
+        )
+
         layout.addWidget(title)
+
 
         self.content = QWidget()
 
@@ -105,6 +50,7 @@ class ScheduleWindow(QMainWindow):
         self.content.setLayout(
             self.content_layout
         )
+
 
         scroll = QScrollArea()
 
@@ -126,35 +72,90 @@ class ScheduleWindow(QMainWindow):
 
         self.load_schedule()
 
+
+    def clear_content(self):
+
+        while self.content_layout.count():
+
+            item = self.content_layout.takeAt(0)
+
+            widget = item.widget()
+
+            if widget is not None:
+
+                widget.deleteLater()
+
+
     def load_schedule(self):
+
+        self.clear_content()
+
         mode = self.repository.get_setting(
             "schedule_mode"
         )
 
         match mode:
+
             case "semi":
+
                 self.load_semiauto()
 
             case "manual":
-                self.show_wip("Modo manual ainda não implementado.")
+
+                self.show_wip(
+                    "Modo manual ainda não implementado."
+                )
 
             case "auto":
-                self.show_wip("Modo automático ainda não implementado.")
+
+                self.show_wip(
+                    "Modo automático ainda não implementado."
+                )
 
             case _:
-                self.show_wip("Modo de programação desconhecido.")
+
+                self.show_wip(
+                    "Modo de programação desconhecido."
+                )
+
 
     def load_semiauto(self):
 
-        label = QLabel(
-            "Modo semiautomático\n\nSelecione um dia para editar o roteiro."
+        splitter = QSplitter(
+            Qt.Vertical
+        )
+
+
+        self.grid = ScheduleGrid(
+            self.repository
+        )
+
+        splitter.addWidget(
+            self.grid
+        )
+
+
+        self.pool = SchedulePool(self.repository)
+
+        splitter.addWidget(
+            self.pool
+        )
+
+
+        splitter.setStretchFactor(
+            0,
+            16
+        )
+
+        splitter.setStretchFactor(
+            1,
+            2
         )
 
 
         self.content_layout.addWidget(
-            label
+            splitter
         )
-
 
 
     def show_wip(self, text):
@@ -163,5 +164,10 @@ class ScheduleWindow(QMainWindow):
             f"WIP\n\n{text}"
         )
 
-        label.setAlignment(Qt.AlignCenter)
-        self.content_layout.addWidget(label)
+        label.setAlignment(
+            Qt.AlignCenter
+        )
+
+        self.content_layout.addWidget(
+            label
+        )
