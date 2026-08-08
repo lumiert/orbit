@@ -3,6 +3,32 @@ from __future__ import annotations
 from app.database.connection import db_session
 
 
+def _get_audio_duration_ms(file_path):
+    """Lê a duração real do arquivo de áudio (em milissegundos) via
+    mutagen. Se a lib não estiver instalada ou o arquivo não puder
+    ser lido, retorna 0 (mesmo comportamento de antes, só que agora
+    isso é a exceção e não a regra).
+
+    Requer: pip install mutagen
+    """
+
+    try:
+        from mutagen import File as MutagenFile
+    except ImportError:
+        return 0
+
+    try:
+        audio = MutagenFile(file_path)
+
+        if audio is None or audio.info is None:
+            return 0
+
+        return int(audio.info.length * 1000)
+
+    except Exception:
+        return 0
+
+
 class DatabaseRepository:
 
     def __init__(self, config):
@@ -97,8 +123,10 @@ class DatabaseRepository:
         return self.get_setting("recording_path")
 
     # =========================================================
-    # PROGRAMAS / GRADE SEMANAL
+    # ÁUDIOS POR DIA DA SEMANA
     # =========================================================
+    # weekly_schedule(id, weekday, position, media_id): cada linha é
+    # um áudio numa posição específica da lista daquele dia.
 
     def get_week_schedule(self, weekday):
 
@@ -134,11 +162,47 @@ class DatabaseRepository:
 
         return rows
 
+    def backfill_missing_durations(self):
+        """Recalcula media_items.duration para os itens que estão
+        com 0 -- provavelmente cadastrados antes da correção do bug
+        que deixava de gravar a duração real do áudio. Rode uma vez
+        (ex: num script avulso) para consertar o histórico.
+
+        Retorna quantos itens foram atualizados com sucesso.
+        """
+
+        with db_session(self.config) as conn:
+
+            rows = conn.execute(
+                """
+                SELECT id, file_path
+                FROM media_items
+                WHERE duration = 0
+                """
+            ).fetchall()
+
+            updated = 0
+
+            for row in rows:
+                duration_ms = _get_audio_duration_ms(row["file_path"])
+
+                if duration_ms > 0:
+                    conn.execute(
+                        """
+                        UPDATE media_items
+                        SET duration = ?
+                        WHERE id = ?
+                        """,
+                        (duration_ms, row["id"])
+                    )
+                    updated += 1
+
+        return updated
+
     def add_program(self, title, file_path, duration=0):
         """Cadastra um programa: um media_items do tipo 'program'
         (mesma lógica de uma música -- título + arquivo + duração --
-        só que categorizado como programa para poder ser usado em
-        weekly_schedule.program_id).
+        só categorizado como programa).
         """
 
         with db_session(self.config) as conn:
@@ -156,45 +220,39 @@ class DatabaseRepository:
                 (title, file_path, duration)
             )
 
-    # =========================================================
-    # ROTEIRO SEMIAUTOMÁTICO
-    # =========================================================
+    def _renumber_weekday(self, conn, weekday, ordered_ids):
+        """Reatribui position = 0, 1, 2... sequencialmente, na ordem
+        de ordered_ids, para todos os itens de um dia da semana.
 
-    def get_schedule_items(self, schedule_id):
+        Feito em DOIS passos: primeiro manda tudo para slots
+        negativos únicos (nunca colidem entre si nem com o que já
+        existe), depois atribui a position final positiva -- que
+        nesse ponto está garantidamente livre. Isso substitui os
+        shifts incrementais (que quebravam com IntegrityError se a
+        ordem de processamento das linhas não fosse a esperada, ou
+        se já houvesse position corrompida/duplicada no banco) por
+        algo que sempre recalcula do zero e se auto-corrige.
+        """
 
-        with db_session(self.config) as conn:
-
-            rows = conn.execute(
+        for index, item_id in enumerate(ordered_ids):
+            conn.execute(
                 """
-                SELECT
-                    semi_schedule_items.id,
-                    semi_schedule_items.schedule_id,
-                    semi_schedule_items.position,
-                    semi_schedule_items.type,
-                    semi_schedule_items.source,
-                    semi_schedule_items.media_id,
-                    semi_schedule_items.music_block_id,
-                    semi_schedule_items.notes,
-
-                    media_items.title,
-                    media_items.artist,
-                    media_items.file_path,
-                    media_items.duration
-
-                FROM semi_schedule_items
-
-                LEFT JOIN media_items
-                ON media_items.id =
-                semi_schedule_items.media_id
-
-                WHERE semi_schedule_items.schedule_id = ?
-
-                ORDER BY semi_schedule_items.position
+                UPDATE weekly_schedule
+                SET position = ?
+                WHERE id = ?
                 """,
-                (schedule_id,)
-            ).fetchall()
+                (-(index + 1), item_id)
+            )
 
-        return rows
+        for index, item_id in enumerate(ordered_ids):
+            conn.execute(
+                """
+                UPDATE weekly_schedule
+                SET position = ?
+                WHERE id = ?
+                """,
+                (index, item_id)
+            )
 
     def add_media_to_schedule(
         self,
@@ -228,20 +286,23 @@ class DatabaseRepository:
 
                 media_type = "music"
                 title = path.stem
+                duration_ms = _get_audio_duration_ms(file_path)
 
                 conn.execute(
                     """
                     INSERT INTO media_items (
                         type,
                         title,
-                        file_path
+                        file_path,
+                        duration
                     )
-                    VALUES (?, ?, ?)
+                    VALUES (?, ?, ?, ?)
                     """,
                     (
                         media_type,
                         title,
                         file_path,
+                        duration_ms,
                     )
                 )
 
@@ -262,42 +323,31 @@ class DatabaseRepository:
 
             media_id = media["id"]
 
-            count_result = conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS total
+            existing_ids = [
+                row["id"]
+                for row in conn.execute(
+                    """
+                    SELECT id
 
-                FROM weekly_schedule
+                    FROM weekly_schedule
 
-                WHERE weekday = ?
-                """,
-                (weekday,)
-            ).fetchone()
+                    WHERE weekday = ?
 
-            total = count_result["total"]
+                    ORDER BY position, id
+                    """,
+                    (weekday,)
+                ).fetchall()
+            ]
 
-            if position < 0:
-                position = 0
+            position = max(0, min(position, len(existing_ids)))
 
-            if position > total:
-                position = total
+            # Placeholder bem fora da faixa que _renumber_weekday usa
+            # (-1..-n na fase negativa, 0..n-1 na fase final) -- não
+            # pode colidir com nenhum valor que o renumerador vai
+            # atribuir logo em seguida.
+            NEW_ROW_PLACEHOLDER = 2_000_000_000
 
-            conn.execute(
-                """
-                UPDATE weekly_schedule
-
-                SET position = position + 1
-
-                WHERE weekday = ?
-                AND position >= ?
-                """,
-                (
-                    weekday,
-                    position,
-                )
-            )
-
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO weekly_schedule (
                     weekday,
@@ -308,49 +358,31 @@ class DatabaseRepository:
                 """,
                 (
                     weekday,
-                    position,
+                    NEW_ROW_PLACEHOLDER,
                     media_id,
                 )
             )
 
+            new_id = cursor.lastrowid
+
+            ordered_ids = (
+                existing_ids[:position]
+                + [new_id]
+                + existing_ids[position:]
+            )
+
+            self._renumber_weekday(conn, weekday, ordered_ids)
+
         return True
-
-    # =========================================================
-    # DURAÇÃO DO ROTEIRO
-    # =========================================================
-
-    def get_schedule_duration(self, schedule_id):
-
-        with db_session(self.config) as conn:
-
-            result = conn.execute(
-                """
-                SELECT
-                    COALESCE(
-                        SUM(media_items.duration),
-                        0
-                    ) AS duration
-
-                FROM semi_schedule_items
-
-                JOIN media_items
-                ON media_items.id =
-                semi_schedule_items.media_id
-
-                WHERE semi_schedule_items.schedule_id = ?
-                """,
-                (schedule_id,)
-            ).fetchone()
-
-        return result["duration"]
 
     # =========================================================
     # REORDENAÇÃO
     # =========================================================
 
-    def move_schedule_item(
+    def move_item(
         self,
         item_id,
+        new_weekday,
         new_position,
     ):
 
@@ -359,10 +391,10 @@ class DatabaseRepository:
             item = conn.execute(
                 """
                 SELECT
-                    schedule_id,
+                    weekday,
                     position
 
-                FROM semi_schedule_items
+                FROM weekly_schedule
 
                 WHERE id = ?
                 """,
@@ -372,112 +404,155 @@ class DatabaseRepository:
             if item is None:
                 return False
 
-            schedule_id = item["schedule_id"]
-            old_position = item["position"]
+            old_weekday = item["weekday"]
 
-            if old_position == new_position:
+            # ----------------------------------------------------
+            # LISTA DO DIA DE ORIGEM
+            # ----------------------------------------------------
+
+            old_day_ids = [
+                row["id"]
+                for row in conn.execute(
+                    """
+                    SELECT id
+
+                    FROM weekly_schedule
+
+                    WHERE weekday = ?
+
+                    ORDER BY position, id
+                    """,
+                    (old_weekday,)
+                ).fetchall()
+            ]
+
+            if item_id not in old_day_ids:
+                return False
+
+            old_day_ids.remove(item_id)
+
+            # ----------------------------------------------------
+            # MESMO DIA
+            # ----------------------------------------------------
+
+            if new_weekday == old_weekday:
+
+                new_position = max(
+                    0,
+                    min(
+                        new_position,
+                        len(old_day_ids)
+                    )
+                )
+
+                old_day_ids.insert(
+                    new_position,
+                    item_id
+                )
+
+                self._renumber_weekday(
+                    conn,
+                    old_weekday,
+                    old_day_ids
+                )
+
                 return True
 
-            total_result = conn.execute(
-                """
-                SELECT COUNT(*) AS total
+            # ----------------------------------------------------
+            # OUTRO DIA
+            # ----------------------------------------------------
 
-                FROM semi_schedule_items
-
-                WHERE schedule_id = ?
-                """,
-                (schedule_id,)
-            ).fetchone()
-
-            total = total_result["total"]
-
-            if new_position < 0:
-                new_position = 0
-
-            if new_position >= total:
-                new_position = total - 1
-
-            if new_position > old_position:
-
-                # Mesmo cuidado do add_media_to_schedule: shift em
-                # dois passos via negativos para nunca colidir com a
-                # UNIQUE(schedule_id, position) no meio do caminho.
-                conn.execute(
+            target_ids = [
+                row["id"]
+                for row in conn.execute(
                     """
-                    UPDATE semi_schedule_items
+                    SELECT id
 
-                    SET position = -(position - 1)
+                    FROM weekly_schedule
 
-                    WHERE schedule_id = ?
+                    WHERE weekday = ?
 
-                    AND position > ?
-
-                    AND position <= ?
+                    ORDER BY position, id
                     """,
-                    (
-                        schedule_id,
-                        old_position,
-                        new_position,
-                    )
+                    (new_weekday,)
+                ).fetchall()
+            ]
+
+            new_position = max(
+                0,
+                min(
+                    new_position,
+                    len(target_ids)
                 )
+            )
 
-                conn.execute(
-                    """
-                    UPDATE semi_schedule_items
+            target_ids.insert(
+                new_position,
+                item_id
+            )
 
-                    SET position = -position
+            # ----------------------------------------------------
+            # TIRA O ITEM DA POSIÇÃO ANTIGA ANTES DE MUDAR O DIA
+            #
+            # Isso evita:
+            #
+            # UNIQUE constraint failed:
+            # weekly_schedule.weekday,
+            # weekly_schedule.position
+            # ----------------------------------------------------
 
-                    WHERE schedule_id = ?
-                    AND position < 0
-                    """,
-                    (schedule_id,)
-                )
-
-            else:
-
-                conn.execute(
-                    """
-                    UPDATE semi_schedule_items
-
-                    SET position = -(position + 1)
-
-                    WHERE schedule_id = ?
-
-                    AND position >= ?
-
-                    AND position < ?
-                    """,
-                    (
-                        schedule_id,
-                        new_position,
-                        old_position,
-                    )
-                )
-
-                conn.execute(
-                    """
-                    UPDATE semi_schedule_items
-
-                    SET position = -position
-
-                    WHERE schedule_id = ?
-                    AND position < 0
-                    """,
-                    (schedule_id,)
-                )
+            TEMP_POSITION = 2_000_000_000
 
             conn.execute(
                 """
-                UPDATE semi_schedule_items
+                UPDATE weekly_schedule
 
                 SET position = ?
 
                 WHERE id = ?
                 """,
                 (
-                    new_position,
+                    TEMP_POSITION,
                     item_id,
                 )
             )
 
-        return True
+            # Agora o item pode mudar de dia sem colidir
+            # com nenhuma posição existente no destino.
+
+            conn.execute(
+                """
+                UPDATE weekly_schedule
+
+                SET weekday = ?
+
+                WHERE id = ?
+                """,
+                (
+                    new_weekday,
+                    item_id,
+                )
+            )
+
+            # ----------------------------------------------------
+            # RENUMERA O DIA DE DESTINO
+            # ----------------------------------------------------
+
+            self._renumber_weekday(
+                conn,
+                new_weekday,
+                target_ids
+            )
+
+            # ----------------------------------------------------
+            # RENUMERA O DIA DE ORIGEM
+            # ----------------------------------------------------
+
+            self._renumber_weekday(
+                conn,
+                old_weekday,
+                old_day_ids
+            )
+
+            return True
+
