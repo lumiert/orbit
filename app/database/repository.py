@@ -101,45 +101,59 @@ class DatabaseRepository:
     # =========================================================
 
     def get_week_schedule(self, weekday):
-        """Retorna TODOS os blocos de programação de um dia da semana.
-
-        O horário de início/fim de cada bloco NÃO é armazenado no banco:
-        ele é calculado dinamicamente pela UI, somando a duração das
-        mídias do roteiro (ver get_schedule_duration). Por isso aqui só
-        buscamos as colunas que realmente existem na tabela.
-        """
 
         with db_session(self.config) as conn:
 
             rows = conn.execute(
                 """
                 SELECT
-                    id,
-                    weekday,
-                    notes,
-                    created_at
+                    weekly_schedule.id,
+                    weekly_schedule.weekday,
+                    weekly_schedule.position,
+                    weekly_schedule.media_id,
+
+                    media_items.type,
+                    media_items.title,
+                    media_items.artist,
+                    media_items.file_path,
+                    media_items.duration
 
                 FROM weekly_schedule
 
-                WHERE weekday = ?
+                JOIN media_items
+                ON media_items.id =
+                weekly_schedule.media_id
 
-                ORDER BY id
+                WHERE weekly_schedule.weekday = ?
+
+                ORDER BY
+                    weekly_schedule.position
                 """,
                 (weekday,)
             ).fetchall()
 
         return rows
 
-    def add_program(self, name):
+    def add_program(self, title, file_path, duration=0):
+        """Cadastra um programa: um media_items do tipo 'program'
+        (mesma lógica de uma música -- título + arquivo + duração --
+        só que categorizado como programa para poder ser usado em
+        weekly_schedule.program_id).
+        """
 
         with db_session(self.config) as conn:
 
             conn.execute(
                 """
-                INSERT INTO programs(name)
-                VALUES(?)
+                INSERT INTO media_items (
+                    type,
+                    title,
+                    file_path,
+                    duration
+                )
+                VALUES ('program', ?, ?, ?)
                 """,
-                (name,)
+                (title, file_path, duration)
             )
 
     # =========================================================
@@ -184,7 +198,7 @@ class DatabaseRepository:
 
     def add_media_to_schedule(
         self,
-        schedule_id,
+        weekday,
         file_path,
         position,
     ):
@@ -250,13 +264,14 @@ class DatabaseRepository:
 
             count_result = conn.execute(
                 """
-                SELECT COUNT(*) AS total
+                SELECT
+                    COUNT(*) AS total
 
-                FROM semi_schedule_items
+                FROM weekly_schedule
 
-                WHERE schedule_id = ?
+                WHERE weekday = ?
                 """,
-                (schedule_id,)
+                (weekday,)
             ).fetchone()
 
             total = count_result["total"]
@@ -269,35 +284,31 @@ class DatabaseRepository:
 
             conn.execute(
                 """
-                UPDATE semi_schedule_items
+                UPDATE weekly_schedule
 
                 SET position = position + 1
 
-                WHERE schedule_id = ?
+                WHERE weekday = ?
                 AND position >= ?
                 """,
                 (
-                    schedule_id,
+                    weekday,
                     position,
                 )
             )
 
             conn.execute(
                 """
-                INSERT INTO semi_schedule_items (
-                    schedule_id,
+                INSERT INTO weekly_schedule (
+                    weekday,
                     position,
-                    type,
-                    source,
                     media_id
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?)
                 """,
                 (
-                    schedule_id,
+                    weekday,
                     position,
-                    media["type"],
-                    "manual",
                     media_id,
                 )
             )
@@ -388,11 +399,14 @@ class DatabaseRepository:
 
             if new_position > old_position:
 
+                # Mesmo cuidado do add_media_to_schedule: shift em
+                # dois passos via negativos para nunca colidir com a
+                # UNIQUE(schedule_id, position) no meio do caminho.
                 conn.execute(
                     """
                     UPDATE semi_schedule_items
 
-                    SET position = position - 1
+                    SET position = -(position - 1)
 
                     WHERE schedule_id = ?
 
@@ -407,13 +421,25 @@ class DatabaseRepository:
                     )
                 )
 
+                conn.execute(
+                    """
+                    UPDATE semi_schedule_items
+
+                    SET position = -position
+
+                    WHERE schedule_id = ?
+                    AND position < 0
+                    """,
+                    (schedule_id,)
+                )
+
             else:
 
                 conn.execute(
                     """
                     UPDATE semi_schedule_items
 
-                    SET position = position + 1
+                    SET position = -(position + 1)
 
                     WHERE schedule_id = ?
 
@@ -426,6 +452,18 @@ class DatabaseRepository:
                         new_position,
                         old_position,
                     )
+                )
+
+                conn.execute(
+                    """
+                    UPDATE semi_schedule_items
+
+                    SET position = -position
+
+                    WHERE schedule_id = ?
+                    AND position < 0
+                    """,
+                    (schedule_id,)
                 )
 
             conn.execute(

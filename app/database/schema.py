@@ -14,24 +14,11 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 -- =========================================================
--- GRADE SEMANAL
--- =========================================================
-
-CREATE TABLE IF NOT EXISTS weekly_schedule (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-
-    weekday      INTEGER NOT NULL
-                 CHECK (weekday BETWEEN 0 AND 6),
-
-    notes        TEXT DEFAULT '',
-
-    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-
-);
-
--- =========================================================
 -- BIBLIOTECA DE MÍDIAS
 -- =========================================================
+-- 'Programa' não tem tabela própria: é um media_items do tipo
+-- 'program' (mesma ideia de uma música -- título, arquivo, duração
+-- -- só categorizado como programa em vez de música).
 
 CREATE TABLE IF NOT EXISTS media_items (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,6 +40,29 @@ CREATE TABLE IF NOT EXISTS media_items (
     duration    INTEGER NOT NULL DEFAULT 0,
     metadata    TEXT DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- =========================================================
+-- GRADE SEMANAL
+-- =========================================================
+
+CREATE TABLE IF NOT EXISTS weekly_schedule (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    weekday INTEGER NOT NULL
+        CHECK (weekday BETWEEN 0 AND 6),
+
+    position INTEGER NOT NULL,
+
+    media_id INTEGER NOT NULL,
+
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (media_id)
+        REFERENCES media_items(id)
+        ON DELETE CASCADE,
+
+    UNIQUE (weekday, position)
 );
 
 -- =========================================================
@@ -126,30 +136,15 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 );
 """
 
+
 def init_db(config: dict) -> None:
+    """Cria (se necessário) todas as tabelas do schema e garante as
+    configurações padrão iniciais."""
     with db_session(config) as conn:
         conn.executescript(SCHEMA_SQL)
-
         conn.execute(
             """
-            INSERT OR IGNORE INTO settings (
-                key,
-                value
-            )
-            VALUES (
-                'schedule_mode',
-                'semi'
-            )
+            INSERT OR IGNORE INTO settings (key, value)
+            VALUES ('schedule_mode', 'semi')
             """
         )
-
-        for weekday in range(7):
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO weekly_schedule (
-                    weekday
-                )
-                VALUES (?)
-                """,
-                (weekday,)
-            )
