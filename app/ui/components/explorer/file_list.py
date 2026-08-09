@@ -58,16 +58,17 @@ class FileList(QListWidget):
             if not file_path.is_file():
                 continue
 
-
             item = QListWidgetItem(
                 "⣿   " + file_path.name
             )
-
+            
             item.setData(
                 Qt.UserRole,
                 str(file_path)
             )
 
+            item.setCursor(Qt.OpenHandCursor)
+            
             self.addItem(
                 item
             )

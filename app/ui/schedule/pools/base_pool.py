@@ -53,7 +53,6 @@ class BasePool(QWidget):
 
 
     def add_item(self, text):
-
         self.list.addItem(
             "⣿   " + text
         )

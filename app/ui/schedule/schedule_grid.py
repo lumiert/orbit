@@ -69,6 +69,7 @@ class ScheduleItemWidget(QFrame):
 
         title = QLabel("⣿   " + (item["title"] or "Sem título"))
         title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        title.setCursor(Qt.OpenHandCursor)
 
         layout.addWidget(title)
         self.setLayout(layout)
